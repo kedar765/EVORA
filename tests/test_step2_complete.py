@@ -7,6 +7,7 @@ Tests use a temporary SQLite database and temporary upload directory. They do
 not modify the real backend/evora.db or backend/storage/uploads directory.
 """
 
+import os
 import sqlite3
 import tempfile
 import unittest
@@ -72,6 +73,7 @@ class TestEVORAStep2Complete(unittest.TestCase):
         cls.test_uploads = cls.temp_dir / "uploads"
 
         cls.original_db_path = auth.DB_PATH
+        cls.orig_env_db = os.environ.get("EVORA_DB_PATH")
         cls.original_upload_dir = main.UPLOAD_STORAGE_DIR
         cls.original_root_dir = main.ROOT_DIR
         cls.original_model = main.model
@@ -80,6 +82,7 @@ class TestEVORAStep2Complete(unittest.TestCase):
         cls.original_analytics_agent = main.analytics_agent
         cls.original_risk_agent = main.risk_agent
 
+        os.environ["EVORA_DB_PATH"] = str(cls.test_db)
         auth.DB_PATH = cls.test_db
         main.ROOT_DIR = cls.temp_dir
         cls.test_uploads = cls.temp_dir / "backend" / "storage" / "uploads"
@@ -139,6 +142,10 @@ class TestEVORAStep2Complete(unittest.TestCase):
         except Exception:
             pass
         main.app.dependency_overrides.clear()
+        if getattr(cls, "orig_env_db", None) is None:
+            os.environ.pop("EVORA_DB_PATH", None)
+        else:
+            os.environ["EVORA_DB_PATH"] = cls.orig_env_db
         auth.DB_PATH = cls.original_db_path
         main.UPLOAD_STORAGE_DIR = cls.original_upload_dir
         main.ROOT_DIR = cls.original_root_dir

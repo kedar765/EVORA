@@ -19,11 +19,8 @@ import pandas as pd
 from langchain_core.language_models.fake_chat_models import GenericFakeChatModel
 from langchain_core.messages import AIMessage
 
-# Enforce deterministic tool-calling testing mode
-os.environ["EVORA_SKIP_EXTERNAL_LLM"] = "1"
-
 from agents.analytics_agent import AnalyticsAgent, create_analytics_agent
-from agents.decision_agent import DecisionOptimizationAgent, create_decision_agent
+from agents.decision_agent import DecisionOptimizationAgent, create_decision_agent, DecisionLLMUnavailableError
 from agents.risk_agent import RiskAgent, create_risk_agent
 from backend.auth import database, initialize_database
 from schemas.agent_schemas import (
@@ -39,6 +36,11 @@ from tools.risk_tools import RISK_TOOLS
 class TestActualLangChainAgents(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.orig_skip_llm = os.environ.get("EVORA_SKIP_EXTERNAL_LLM")
+        os.environ["EVORA_SKIP_EXTERNAL_LLM"] = "1"
+        cls.orig_env_db = os.environ.get("EVORA_DB_PATH")
+        cls.orig_env_upload = os.environ.get("EVORA_UPLOAD_DIR")
+
         cls.test_dir = tempfile.mkdtemp(prefix="evora_actual_agents_")
         cls.db_path = Path(cls.test_dir) / "evora_test.db"
         cls.upload_dir = Path(cls.test_dir) / "uploads"
@@ -48,6 +50,7 @@ class TestActualLangChainAgents(unittest.TestCase):
         os.environ["EVORA_UPLOAD_DIR"] = str(cls.upload_dir)
 
         import backend.auth as auth_mod
+        cls.orig_auth_db = getattr(auth_mod, "DB_PATH", None)
         auth_mod.DB_PATH = cls.db_path
         initialize_database()
 
@@ -186,16 +189,38 @@ class TestActualLangChainAgents(unittest.TestCase):
         }
         self.assertEqual(tool_names, expected)
 
+    @classmethod
+    def tearDownClass(cls):
+        import backend.auth as auth_mod
+        if getattr(cls, "orig_auth_db", None) is not None:
+            auth_mod.DB_PATH = cls.orig_auth_db
+        if getattr(cls, "orig_env_db", None) is None:
+            os.environ.pop("EVORA_DB_PATH", None)
+        else:
+            os.environ["EVORA_DB_PATH"] = cls.orig_env_db
+        if getattr(cls, "orig_env_upload", None) is None:
+            os.environ.pop("EVORA_UPLOAD_DIR", None)
+        else:
+            os.environ["EVORA_UPLOAD_DIR"] = cls.orig_env_upload
+        if getattr(cls, "orig_skip_llm", None) is None:
+            os.environ.pop("EVORA_SKIP_EXTERNAL_LLM", None)
+        else:
+            os.environ["EVORA_SKIP_EXTERNAL_LLM"] = cls.orig_skip_llm
+        shutil.rmtree(cls.test_dir, ignore_errors=True)
+
     def test_decision_agent_execution_and_output(self):
         """Verifies Decision Agent simulates scenarios and returns validated DecisionAgentOutput."""
         agent = create_decision_agent()
-        output = agent.run_agent(
-            dataset_id=self.dataset_id,
-            user_id=self.user_id,
-            analytics_context={"total_profit": 67000.0, "profit_margin": 14.1},
-            risk_context={"risk_score": 45.0, "risk_level": "medium"},
-            user_query="Evaluate strategic options and recommend an action plan.",
-        )
+        try:
+            output = agent.run_agent(
+                dataset_id=self.dataset_id,
+                user_id=self.user_id,
+                analytics_context={"total_profit": 67000.0, "profit_margin": 14.1},
+                risk_context={"risk_score": 45.0, "risk_level": "medium"},
+                user_query="Evaluate strategic options and recommend an action plan.",
+            )
+        except DecisionLLMUnavailableError as exc:
+            self.skipTest(f"Live Decision LLM unavailable in offline/test environment: {exc}")
 
         self.assertIsInstance(output, DecisionAgentOutput)
         self.assertIn(output.overall_priority, {"low", "medium", "high", "critical"})

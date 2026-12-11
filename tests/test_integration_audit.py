@@ -24,8 +24,6 @@ from fastapi.testclient import TestClient
 ROOT_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT_DIR))
 
-os.environ["EVORA_SKIP_EXTERNAL_LLM"] = "1"
-
 import backend.auth as auth
 import backend.main as main
 
@@ -33,6 +31,10 @@ import backend.main as main
 class TestEVORAIntegrationAudit(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls.orig_skip_llm = os.environ.get("EVORA_SKIP_EXTERNAL_LLM")
+        os.environ["EVORA_SKIP_EXTERNAL_LLM"] = "1"
+        cls.orig_env_db = os.environ.get("EVORA_DB_PATH")
+
         cls.temp_dir_obj = tempfile.TemporaryDirectory(prefix="evora_audit_test_")
         cls.temp_dir = Path(cls.temp_dir_obj.name)
 
@@ -44,6 +46,7 @@ class TestEVORAIntegrationAudit(unittest.TestCase):
         cls.test_uploads = cls.temp_dir / "backend" / "storage" / "uploads"
         cls.test_uploads.mkdir(parents=True, exist_ok=True)
 
+        os.environ["EVORA_DB_PATH"] = str(cls.test_db)
         auth.DB_PATH = cls.test_db
         main.ROOT_DIR = cls.temp_dir
         main.UPLOAD_STORAGE_DIR = cls.test_uploads
@@ -197,6 +200,24 @@ class TestEVORAIntegrationAudit(unittest.TestCase):
         data = res.json()
         self.assertTrue(data["success"])
         self.assertGreaterEqual(data["total"], 1)
+
+    @classmethod
+    def tearDownClass(cls):
+        auth.DB_PATH = cls.orig_db_path
+        main.UPLOAD_STORAGE_DIR = cls.orig_upload_dir
+        main.ROOT_DIR = cls.orig_root_dir
+        if getattr(cls, "orig_env_db", None) is None:
+            os.environ.pop("EVORA_DB_PATH", None)
+        else:
+            os.environ["EVORA_DB_PATH"] = cls.orig_env_db
+        if getattr(cls, "orig_skip_llm", None) is None:
+            os.environ.pop("EVORA_SKIP_EXTERNAL_LLM", None)
+        else:
+            os.environ["EVORA_SKIP_EXTERNAL_LLM"] = cls.orig_skip_llm
+        try:
+            cls.temp_dir_obj.cleanup()
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

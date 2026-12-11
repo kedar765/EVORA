@@ -20,7 +20,7 @@ services:
       - key: SUPABASE_SECRET_KEY
         sync: false
       - key: EVORA_TRUSTED_ORIGINS
-        sync: false
+        value: "https://evora-tau.vercel.app,http://localhost:3000"
       - key: GEMINI_API_KEY
         sync: false
       - key: ANALYTICS_GEMINI_MODEL

@@ -48,6 +48,7 @@ class TestForecastDatasetIntegration(unittest.TestCase):
         cls.test_uploads.mkdir(parents=True, exist_ok=True)
 
         cls.original_db_path = auth.DB_PATH
+        cls.orig_env_db = os.environ.get("EVORA_DB_PATH")
         cls.original_upload_dir = main.UPLOAD_STORAGE_DIR
         cls.original_root_dir = main.ROOT_DIR
         cls.original_dt_root = dt.ROOT_DIR
@@ -55,6 +56,7 @@ class TestForecastDatasetIntegration(unittest.TestCase):
         cls.original_forecaster = main.daily_profit_forecaster
 
         # Patch paths to isolated test sandbox
+        os.environ["EVORA_DB_PATH"] = str(cls.test_db)
         auth.DB_PATH = cls.test_db
         main.ROOT_DIR = cls.temp_dir
         main.UPLOAD_STORAGE_DIR = cls.test_uploads
@@ -85,6 +87,10 @@ class TestForecastDatasetIntegration(unittest.TestCase):
 
     @classmethod
     def tearDownClass(cls):
+        if getattr(cls, "orig_env_db", None) is None:
+            os.environ.pop("EVORA_DB_PATH", None)
+        else:
+            os.environ["EVORA_DB_PATH"] = cls.orig_env_db
         auth.DB_PATH = cls.original_db_path
         main.UPLOAD_STORAGE_DIR = cls.original_upload_dir
         main.ROOT_DIR = cls.original_root_dir

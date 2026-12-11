@@ -1,5 +1,6 @@
 import io
 import json
+import logging
 import math
 import os
 import re
@@ -27,6 +28,7 @@ from fastapi import (
     File,
     HTTPException,
     Request,
+    Response,
     UploadFile,
     Query,
     status,
@@ -61,22 +63,48 @@ app = FastAPI(
     version="1.0.0",
 )
 
-CORS_ORIGINS = [
-    origin.strip().rstrip("/")
-    for origin in os.getenv(
-        "EVORA_CORS_ORIGINS",
-        os.getenv(
-            "EVORA_TRUSTED_ORIGINS",
-            "http://localhost:3000,http://127.0.0.1:3000,http://localhost:8000,http://127.0.0.1:8000",
-        ),
-    ).split(",")
-    if origin.strip()
+logger = logging.getLogger("evora.main")
+
+DISALLOWED_PREVIEW_ORIGINS = {
+    "https://evora-h0h9ihzi1-kedar12.vercel.app",
+}
+
+STABLE_PRODUCTION_ORIGIN = "https://evora-tau.vercel.app"
+
+LOCAL_DEV_ORIGINS = [
+    "http://localhost:3000",
+    "http://127.0.0.1:3000",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
 ]
+
+is_prod = (os.getenv("ENVIRONMENT") or "").strip().lower() == "production"
+
+# In production, allow ONLY the stable production frontend.
+# Localhost origins are available ONLY in development and testing.
+default_origins = [STABLE_PRODUCTION_ORIGIN] if is_prod else [*LOCAL_DEV_ORIGINS, STABLE_PRODUCTION_ORIGIN]
+
+# Precedence: EVORA_TRUSTED_ORIGINS takes precedence over EVORA_CORS_ORIGINS
+raw_env_origins = os.getenv("EVORA_TRUSTED_ORIGINS") or os.getenv("EVORA_CORS_ORIGINS") or ""
+configured_origins = [
+    origin.strip().rstrip("/")
+    for origin in raw_env_origins.split(",")
+    if origin.strip() and origin.strip() != "*"
+]
+
+# Ensure no stale preview domain or arbitrary Vercel domain can remain trusted through an override
+filtered_env_origins = [
+    origin for origin in configured_origins
+    if origin not in DISALLOWED_PREVIEW_ORIGINS
+    and (not is_prod or origin == STABLE_PRODUCTION_ORIGIN or not origin.endswith(".vercel.app"))
+]
+
+# Exact origin allowlist used identically by CORS and CSRF
+CORS_ORIGINS: list[str] = list(dict.fromkeys(default_origins + filtered_env_origins))
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=CORS_ORIGINS,
-    allow_origin_regex=r"^https://.*\.vercel\.app$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -91,22 +119,10 @@ def shutdown_event():
 
 
 # ---------------------------------------
-# CSRF Origin Protection
+# CSRF Origin Protection & CORS Helpers
 # ---------------------------------------
 
-TRUSTED_ORIGINS = {
-    origin.strip().rstrip("/")
-    for origin in os.getenv(
-        "EVORA_TRUSTED_ORIGINS",
-        ",".join([
-            "http://localhost:3000",
-            "http://127.0.0.1:3000",
-            "http://localhost:8000",
-            "http://127.0.0.1:8000",
-        ]),
-    ).split(",")
-    if origin.strip()
-}
+TRUSTED_ORIGINS = set(CORS_ORIGINS)
 
 SAFE_METHODS = {
     "GET",
@@ -141,6 +157,27 @@ def get_request_origin(request: Request):
         return None
 
 
+def is_trusted_origin(origin: Optional[str]) -> bool:
+    """Checks whether an origin is in the exact trusted origins set."""
+    if not origin:
+        return False
+    norm = origin.strip().rstrip("/")
+    return norm in TRUSTED_ORIGINS
+
+
+def add_cors_headers_if_trusted(response: Response, request: Request) -> Response:
+    """
+    Ensures CORS headers with allow-credentials are attached to error and 500 responses
+    for trusted frontend origins. Never uses wildcard.
+    """
+    origin = request.headers.get("origin")
+    if origin and is_trusted_origin(origin):
+        response.headers["Access-Control-Allow-Origin"] = origin
+        response.headers["Access-Control-Allow-Credentials"] = "true"
+        response.headers["Vary"] = "Origin"
+    return response
+
+
 @app.middleware("http")
 async def csrf_origin_guard(
     request: Request,
@@ -151,12 +188,7 @@ async def csrf_origin_guard(
 
     origin = get_request_origin(request)
 
-    is_trusted = (
-        origin in TRUSTED_ORIGINS
-        or (origin and bool(re.match(r"^https://.*\.vercel\.app$", origin)))
-    )
-
-    if not is_trusted:
+    if not is_trusted_origin(origin):
         return JSONResponse(
             status_code=403,
             content={
@@ -168,6 +200,30 @@ async def csrf_origin_guard(
         )
 
     return await call_next(request)
+
+
+# ---------------------------------------
+# Global Exception Handlers (with CORS preservation)
+# ---------------------------------------
+
+@app.exception_handler(HTTPException)
+async def http_exception_handler(request: Request, exc: HTTPException):
+    resp = JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail},
+        headers=exc.headers,
+    )
+    return add_cors_headers_if_trusted(resp, request)
+
+
+@app.exception_handler(Exception)
+async def unhandled_exception_handler(request: Request, exc: Exception):
+    logger.error("Unhandled server exception during request processing: %s", exc, exc_info=True)
+    resp = JSONResponse(
+        status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        content={"detail": "Internal server error. Please try again later."},
+    )
+    return add_cors_headers_if_trusted(resp, request)
 
 
 # ---------------------------------------

@@ -118,11 +118,14 @@ def resolve_safe_dataset_path(storage_path_str: str) -> Path:
             status_code=403,
         ) from exc
 
-    try:
-        from backend.storage import ensure_dataset_available
-        resolved_path = ensure_dataset_available(storage_path_str)
-    except Exception:
-        pass
+    if not resolved_path.is_file():
+        try:
+            from backend.storage import ensure_dataset_available
+            cloud_path = ensure_dataset_available(storage_path_str)
+            if cloud_path.is_file():
+                resolved_path = cloud_path
+        except Exception:
+            pass
 
     if not resolved_path.is_file():
         raise DatasetAccessError(

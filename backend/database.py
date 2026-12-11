@@ -72,6 +72,24 @@ EVORA_DB_PATH = Path(
     )
 )
 
+def get_db_path() -> Path:
+    """
+    Returns the active SQLite database path, prioritizing:
+    1. EVORA_DB_PATH environment variable (used by tests and conftest)
+    2. auth.DB_PATH if explicitly redirected by legacy test fixtures
+    3. Default EVORA_DB_PATH fallback (backend/evora.db)
+    """
+    env_path = os.getenv("EVORA_DB_PATH")
+    if env_path:
+        return Path(env_path)
+    try:
+        import backend.auth as _auth
+        if hasattr(_auth, "DB_PATH") and _auth.DB_PATH and str(_auth.DB_PATH) != str(EVORA_DB_PATH):
+            return Path(_auth.DB_PATH)
+    except Exception:
+        pass
+    return EVORA_DB_PATH
+
 EVORA_DB_POOL_MIN = int(os.getenv("EVORA_DB_POOL_MIN", "1"))
 EVORA_DB_POOL_MAX = int(os.getenv("EVORA_DB_POOL_MAX", "10"))
 EVORA_DB_POOL_TIMEOUT = float(os.getenv("EVORA_DB_POOL_TIMEOUT", "30.0"))
@@ -113,6 +131,11 @@ def mask_database_url(url: str) -> str:
 
 def is_postgres_configured() -> bool:
     """Returns True if a valid PostgreSQL/Supabase URL is present in the environment."""
+    if os.getenv("EVORA_FORCE_SQLITE", "0").strip().lower() in ("1", "true", "yes"):
+        return False
+    env = (os.getenv("ENVIRONMENT") or "").strip().lower()
+    if env == "testing" and os.getenv("EVORA_LIVE_POSTGRES_TEST", "0") != "1":
+        return False
     raw = (
         os.getenv("DATABASE_URL")
         or os.getenv("SUPABASE_DB_URL")
@@ -558,7 +581,7 @@ def database() -> Iterator[EvoraConnection]:
             )
 
         # Explicit local development / test fallback
-        db_path = Path(os.getenv("EVORA_DB_PATH", str(EVORA_DB_PATH)))
+        db_path = get_db_path()
         if not _logged_fallback_warning:
             logger.warning(
                 "[DATABASE] DATABASE_URL is not configured. "

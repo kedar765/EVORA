@@ -30,8 +30,10 @@ from backend.database import (
 
 COOKIE_NAME = "evora_session"
 
+IS_PRODUCTION = os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+
 COOKIE_SECURE = (
-    os.getenv("EVORA_COOKIE_SECURE", "false").lower()
+    os.getenv("EVORA_COOKIE_SECURE", "true" if IS_PRODUCTION else "false").lower()
     == "true"
 )
 
@@ -39,6 +41,28 @@ COOKIE_SAMESITE = os.getenv(
     "EVORA_COOKIE_SAMESITE",
     "none" if COOKIE_SECURE else "lax",
 ).lower()
+
+
+def get_cookie_security_flags() -> tuple[bool, str]:
+    """
+    Returns (secure, samesite) dynamically evaluated from the current environment.
+    In production (ENVIRONMENT=production), secure is True and samesite is 'none'.
+    Can be explicitly overridden via EVORA_COOKIE_SECURE and EVORA_COOKIE_SAMESITE.
+    """
+    is_prod = os.getenv("ENVIRONMENT", "").strip().lower() == "production"
+    raw_secure = os.getenv("EVORA_COOKIE_SECURE")
+    if raw_secure is not None:
+        secure = raw_secure.strip().lower() == "true"
+    else:
+        secure = is_prod
+
+    raw_samesite = os.getenv("EVORA_COOKIE_SAMESITE")
+    if raw_samesite is not None:
+        samesite = raw_samesite.strip().lower()
+    else:
+        samesite = "none" if secure else "lax"
+
+    return secure, samesite
 
 HASH_ITERATIONS = 600_000
 
@@ -246,7 +270,7 @@ def check_and_record_login_attempt(
                 ON CONFLICT(attempt_key)
                 DO UPDATE SET
                     attempt_count =
-                        attempt_count + 1
+                        login_attempts.attempt_count + 1
                 """,
                 (key, now),
             )
@@ -339,7 +363,7 @@ def check_and_record_signup_attempt(
             ON CONFLICT(attempt_key)
             DO UPDATE SET
                 attempt_count =
-                    attempt_count + 1
+                    signup_attempts.attempt_count + 1
             """,
             (attempt_key, now),
         )
@@ -389,12 +413,13 @@ def create_session(
             ),
         )
 
+    secure_flag, samesite_flag = get_cookie_security_flags()
     response.set_cookie(
         key=COOKIE_NAME,
         value=token,
         httponly=True,
-        secure=COOKIE_SECURE,
-        samesite=COOKIE_SAMESITE,
+        secure=secure_flag,
+        samesite=samesite_flag,
         max_age=max_age,
         path="/",
     )
@@ -620,11 +645,12 @@ def logout(
                 (token_hash,),
             )
 
+    secure_flag, samesite_flag = get_cookie_security_flags()
     response.delete_cookie(
         key=COOKIE_NAME,
         path="/",
-        samesite=COOKIE_SAMESITE,
-        secure=COOKIE_SECURE,
+        samesite=samesite_flag,
+        secure=secure_flag,
         httponly=True,
     )
 
